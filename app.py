@@ -6,17 +6,8 @@ from oauth2client.service_account import ServiceAccountCredentials
 import plotly.express as px
 import math 
 import requests
-
-# --- IMPORT ENGINES ---
-import zynd_leads
-import zynd_master_scraper
-import zynd_daily_engine
-import zynd_twitter_engine
-import zynd_stargazer_engine
-import zynd_twitter_sniper
-import zynd_auto_pr 
-import zynd_github_sniper
-import zynd_linkedin_engine
+import hmac
+from zynd_growth.settings import get_settings, SettingsError, with_deployment_context
 
 # --- SETTINGS & THEME ---
 st.set_page_config(page_title="Zynd | GTM Command Center", page_icon="⚡", layout="wide", initial_sidebar_state="expanded")
@@ -34,12 +25,30 @@ st.markdown("""
     </style>
     """, unsafe_allow_html=True)
 
+# Resume only jobs explicitly started previously; newly created runs never auto-start.
+try:
+    from zynd_growth.runtime import recover_started_jobs
+    recover_started_jobs(with_deployment_context(get_settings(st.secrets), st.context.url))
+except Exception:
+    # Growth database outages must not block the existing authenticated dashboard.
+    pass
+
 # ==========================================
 # 🔒 SECURE LOGIN GATEWAY
 # ==========================================
 def check_password():
+    try:
+        passwords = [value for value in get_settings(st.secrets).get("passwords", {}).values()
+                     if isinstance(value, str) and value]
+    except SettingsError as exc:
+        st.error(str(exc))
+        return False
+    if not passwords:
+        st.error("Workspace authentication is not configured locally. Add your password to the ignored .streamlit/secrets.toml file or set ZYND_DASHBOARD_PASSWORD. Access remains locked.")
+        return False
     def password_entered():
-        if st.session_state["password"] in st.secrets["passwords"].values():
+        entered = st.session_state.get("password", "")
+        if any(hmac.compare_digest(entered.encode(), value.encode()) for value in passwords):
             st.session_state["password_correct"] = True
             del st.session_state["password"]
         else:
@@ -283,21 +292,6 @@ def clean_database():
 
     return total_removed
 
-# Unpack all 12 databases safely
-df_gh, df_rd, df_tw, df_star, df_fork, df_tele, df_inf, df_issue, df_disc, df_dir, df_hack, df_contrib, df_li = load_full_database()
-
-# Safe conversions for metric generation logic
-if not df_rd.empty and 'Lead Score (1-10)' in df_rd.columns:
-    df_rd['Lead Score (1-10)'] = pd.to_numeric(df_rd['Lead Score (1-10)'], errors='coerce')
-    critical_pains = len(df_rd[df_rd['Lead Score (1-10)'] >= 9])
-else:
-    critical_pains = 0
-
-if not df_star.empty and 'lead_bucket' in df_star.columns:
-    hot_stars = len(df_star[df_star['lead_bucket'] == 'Hot lead'])
-else:
-    hot_stars = 0
-
 # --- SIDEBAR NAVIGATION ---
 with st.sidebar:
     st.image("https://img.icons8.com/fluency/96/lightning-bolt.png", width=70)
@@ -359,7 +353,8 @@ with st.sidebar:
     
     menu = st.radio("Navigation", [
         "📈 Campaign Dashboard",
-        "📈 Pipeline Overview", 
+        "📈 Pipeline Overview",
+        "🚀 Hackathon Growth Engine",
         "💻 GitHub Builders", 
         "💬 Reddit Intent", 
         "🐦 Twitter Sniper", 
@@ -378,10 +373,46 @@ with st.sidebar:
         st.session_state["password_correct"] = False
         st.rerun()
 
+if menu != "🚀 Hackathon Growth Engine":
+    legacy_settings = get_settings(st.secrets)
+    if not legacy_settings.get("gcp_service_account") or not legacy_settings.get("github", {}).get("tokens"):
+        st.info("This existing view needs the Google service-account and GitHub secrets from your normal deployment. The Hackathon Growth Engine is available from Navigation with its local or persistent storage configuration.")
+        st.stop()
+    # --- IMPORT ENGINES ---
+    import zynd_leads
+    import zynd_master_scraper
+    import zynd_daily_engine
+    import zynd_twitter_engine
+    import zynd_stargazer_engine
+    import zynd_twitter_sniper
+    import zynd_auto_pr
+    import zynd_github_sniper
+    import zynd_linkedin_engine
+
+    # Unpack all 12 databases safely
+    df_gh, df_rd, df_tw, df_star, df_fork, df_tele, df_inf, df_issue, df_disc, df_dir, df_hack, df_contrib, df_li = load_full_database()
+
+    # Safe conversions for metric generation logic
+    if not df_rd.empty and 'Lead Score (1-10)' in df_rd.columns:
+        df_rd['Lead Score (1-10)'] = pd.to_numeric(df_rd['Lead Score (1-10)'], errors='coerce')
+        critical_pains = len(df_rd[df_rd['Lead Score (1-10)'] >= 9])
+    else:
+        critical_pains = 0
+
+    if not df_star.empty and 'lead_bucket' in df_star.columns:
+        hot_stars = len(df_star[df_star['lead_bucket'] == 'Hot lead'])
+    else:
+        hot_stars = 0
+
+
 # ==========================================
 # 📈 TAB: CAMPAIGN DASHBOARD
 # ==========================================
-if menu == "📈 Campaign Dashboard":
+if menu == "🚀 Hackathon Growth Engine":
+    from zynd_growth.dashboard import render_growth_engine
+    render_growth_engine()
+
+elif menu == "📈 Campaign Dashboard":
     st.markdown("## 📈 Campaign Performance Dashboard")
     st.write("Real-time telemetry on your outbound Go-To-Market machine.")
     

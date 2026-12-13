@@ -1,5 +1,5 @@
 # --- Core UI & Data App Framework ---
-streamlit
+streamlit>=1.49,<2
 pandas
 python-dateutil
 markdown
@@ -39,3 +39,12 @@ git+https://github.com/d60/twikit.git@main
 # --- Core Networking (Pinned to prevent build timeouts) ---
 httpcore>=1.0.0
 httpx>=0.25.0
+
+# Hackathon Growth Engine Excel exports
+openpyxl>=3.1,<4
+
+# Durable growth storage on the existing Supabase Postgres database
+psycopg[binary]>=3.2,<4
+
+# Compatibility with existing Cloud runtimes older than Python 3.11
+tomli>=2; python_version < "3.11"
