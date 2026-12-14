@@ -3,6 +3,11 @@
 Prepared 13 December 2026 for https://zynd-leads.streamlit.app/.
 No production schema, secrets, data, Git commit or push was changed.
 
+Update 14 December: foundation commit `ad9b7be` is now local. The owner confirmed
+Cloud Python 3.14 and an older remote Streamlit 1.32 pin. Use the tested exact
+dependencies in [the compatibility report](dependency-compatibility.md), which
+supersede the earlier broad dependency ranges below. Production is still unchanged.
+
 ## Verified deployment facts and remaining access
 
 The existing repository is `abhinavcse22/zynd-dashboard`, public, default branch

@@ -1,50 +1,58 @@
+# Tested on CPython 3.14 / Debian 12 amd64; see docs/dependency-compatibility.md.
+-c constraints-python314.txt
+
 # --- Core UI & Data App Framework ---
-streamlit>=1.49,<2
-pandas
-python-dateutil
-markdown
-plotly
+streamlit==1.58.0
+Pillow==12.2.0
+pandas==3.0.3
+python-dateutil==2.9.0.post0
+markdown==3.10.2
+plotly==6.8.0
 
 # --- API Clients & Networking ---
-requests>=2.31.0
-google-api-python-client
-gspread
-oauth2client
-python-dotenv>=1.0.0
-supabase>=2.3.0
+requests==2.34.2
+google-api-python-client==2.197.0
+gspread==6.2.1
+oauth2client==4.1.3
+python-dotenv==1.2.4
+supabase==2.34.1
 
 # --- Web Scraping & Aggregation ---
-beautifulsoup4
-feedparser
-ddgs
-googlesearch-python
+beautifulsoup4==4.14.3
+feedparser==6.0.12
+ddgs==9.16.1
+googlesearch-python==1.3.0
 
 # --- AI & LLM Orchestration ---
-google-generativeai
-anthropic>=0.40.0
-groq
+google-generativeai==0.8.6
+anthropic==2.20.0
+groq==1.4.0
 
 # --- Local Automation (Mac Worker Fallback) ---
 selenium==4.18.1
-selenium-stealth
+selenium-stealth==1.0.6
 webdriver-manager==4.0.1
 
 # --- Distribution & Logging Infrastructure ---
-PyGithub
-telethon
+PyGithub==2.9.1
+telethon==1.43.2
 
 # --- Cloud Outbound Social Engines (Fixed & Cleaned) ---
-git+https://github.com/d60/twikit.git@main
+git+https://github.com/d60/twikit.git@c3b7220866f8582009fe2d1155b6fe92192a2711
 
 # --- Core Networking (Pinned to prevent build timeouts) ---
-httpcore>=1.0.0
-httpx>=0.25.0
+httpcore==1.0.9
+httpx==0.28.1
 
 # Hackathon Growth Engine Excel exports
-openpyxl>=3.1,<4
+openpyxl==3.1.5
 
 # Durable growth storage on the existing Supabase Postgres database
-psycopg[binary]>=3.2,<4
+psycopg[binary]==3.3.10
 
 # Compatibility with existing Cloud runtimes older than Python 3.11
 tomli>=2; python_version < "3.11"
+
+# Preserve newer remote API dependencies
+Flask==3.0.0
+gunicorn==21.2.0

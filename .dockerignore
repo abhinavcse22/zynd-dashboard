@@ -1,0 +1,14 @@
+.git
+.growth
+.streamlit
+.env
+.env.*
+venv
+__pycache__
+**/__pycache__
+*.pyc
+.DS_Store
+*.sqlite*
+*.db
+*.csv
+*.xlsx
