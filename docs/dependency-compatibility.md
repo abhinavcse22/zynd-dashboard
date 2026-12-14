@@ -151,7 +151,12 @@ Keep existing Streamlit secrets unchanged and merge only `[growth]` settings as
 specified in [the owner checklist](production-migration-checklist.md). No actual
 DSN or API key belongs in source, chat, terminal arguments or this report.
 
-Before pushing: reconcile remote history locally, review the complete diff and
+Local dependency commit `698e538` was reconciled with all ten fetched GitHub
+commits. Their API/README additions were retained; the only merge conflict was
+resolved using the exact requirements file tested above. No force-push is needed
+against that fetched revision.
+
+Before pushing: recheck that remote history has not advanced, review the complete diff and
 secret/data exclusions, verify the Cloud settings privately, and obtain push
 approval. Before production DDL/import: obtain migration approval, take the
 existing-project backup and validate the empty growth schema. The prepared import
