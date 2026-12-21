@@ -48,7 +48,9 @@ class DashboardTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory, patch.object(dashboard, 'DEFAULT_DB', Path(directory)/'ui.db'), \
              patch.object(gspread, 'authorize') as authorize, \
              patch('requests.sessions.Session.request', side_effect=AssertionError('No network during run creation')):
-            app = app_for_view('🚀 Hackathon Growth Engine').run()
+            app = app_for_view('🚀 Hackathon Growth Engine')
+            app.secrets['growth'] = {'backend': 'sqlite', 'deployment': 'local'}
+            app = app.run()
             self.assertFalse(app.exception)
             next(b for b in app.button if b.label == 'Create run (does not start collection)').click().run()
             self.assertFalse(app.exception)

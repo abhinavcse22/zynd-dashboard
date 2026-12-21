@@ -5,14 +5,74 @@ from functools import lru_cache
 from pathlib import Path
 from datetime import datetime, timezone
 
-VERSION = '1.1'
-AGENTS = r'\b(ai[- ]agents?|langgraph|langchain|crewai|autogen|multi[- ]agent|autonomous[- ]agent|openai[- /]agents|agentic|model context protocol|mcp server)\b'
-GTM = r'\b(sales|marketing|lead generation|crm|customer acquisition|market research|social media|content generation|growth|business intelligence)\b'
-TECH = r'\b(n8n|elevenlabs|openai|claude|gemini|replit|vercel|hugging ?face|llamaindex|groq|rag|voice ai|playwright|langgraph|langchain|crewai|autogen|mcp)\b'
+VERSION = '1.2'
+FRAMEWORKS = r'langgraph|langchain|crewai|autogen|google[- ]adk|semantic[- ]kernel|pydantic[- ]ai|llama[- ]?index|agno|dify|flowise|langflow'
+AGENTS = r'\b(ai[- ]agents?|'+FRAMEWORKS+r'|multi[- ]agent|autonomous[- ]agent|openai[- /_]agents|agentic|model context protocol|mcp[- ]server|voice[- ]agents?)\b'
+GTM = r'\b(sales|marketing|lead generation|crm|customer acquisition|market research|social media|content generation|growth|business intelligence|sales intelligence|business process automation|workflow automation)\b'
+TECH = r'\b('+FRAMEWORKS+r'|n8n|elevenlabs|openai|claude|gemini|replit|vercel(?: ai(?: sdk)?)?|hugging[- ]?face|groq|rag|voice[- ](?:ai|agents?)|playwright|mcp|livekit|fastapi|streamlit|supabase|ollama|vector[- ](?:db|database)|sales intelligence)\b'
 HACK = r'\b(hackathon|devpost|devfolio|mlh|unstop)\b'
 INDIA_CITIES = ('india', 'delhi', 'noida', 'gurugram', 'gurgaon', 'bengaluru', 'bangalore',
                 'mumbai', 'pune', 'hyderabad', 'chennai', 'kolkata', 'jaipur', 'ahmedabad',
-                'lucknow', 'indore', 'bhopal', 'kochi', 'kerala', 'uttar pradesh', 'tamil nadu')
+                'lucknow', 'indore', 'bhopal', 'kochi', 'kerala', 'uttar pradesh', 'tamil nadu',
+                'faridabad', 'ghaziabad', 'chandigarh', 'patna', 'surat', 'vadodara',
+                'visakhapatnam', 'bhubaneswar', 'guwahati', 'nagpur', 'mysuru', 'mangalore',
+                'andhra pradesh', 'arunachal pradesh', 'assam', 'bihar', 'chhattisgarh',
+                'goa', 'gujarat', 'haryana', 'himachal pradesh', 'jharkhand', 'karnataka',
+                'madhya pradesh', 'maharashtra', 'manipur', 'meghalaya', 'mizoram',
+                'nagaland', 'odisha', 'punjab', 'rajasthan', 'sikkim', 'telangana',
+                'tripura', 'uttarakhand', 'west bengal', 'jammu', 'kashmir', 'ladakh',
+                'puducherry', 'andaman', 'nicobar', 'lakshadweep')
+NCR = re.compile(r'\b(?:new delhi|delhi|ncr|greater noida|noida|gurgaon|gurugram|faridabad|ghaziabad|iit[- ]delhi|iiit[- ]delhi|dtu|nsut|amity[- ]noida|ashoka university)\b', re.I)
+INDIAN_COLLEGE = re.compile(r'\b(?:iit|iiit|nit|iisc|iiser|iim|bits pilani|vit vellore|srm university|jadavpur university|anna university)\b', re.I)
+
+
+def is_reference_repository(repo):
+    name = str(repo.get('name') or '').lower()
+    owner = str((repo.get('owner') or {}).get('login') or '').lower()
+    description = str(repo.get('description') or '').lower()
+    return bool((name and name == owner) or name.startswith('awesome')
+                or re.search(r'(?:curated|collaborative) (?:collection|list)|(?:resource|resources) (?:collection|list)|collection of (?:resources|links)|list of (?:my |github )?stars|list of resources|auto.generated.*stars|automatically collected.*(?:repos|tools|papers|resources)', description))
+
+
+def region_segment(profile):
+    return _region_segment(str(profile.get('location') or ''),
+                           str(profile.get('company') or ''), str(profile.get('bio') or ''))
+
+
+@lru_cache(maxsize=20000)
+def _region_segment(location, company, bio):
+    country, basis = geography(location)
+    location_countries = {geography(part.strip())[0] for part in re.split(r'[,/;|]|\band\b', location, flags=re.I)} - {'Unknown'}
+    local_ncr = bool(NCR.search(location))
+    if len(location_countries) > 1 or basis == 'multiple country locations' or (local_ncr and country not in ('India', 'Unknown')):
+        return 'unknown'
+    if local_ncr:
+        return 'delhi_ncr'
+    if country not in ('India', 'Unknown'):
+        return 'international'  # A published current location outranks an alma mater.
+    # A specific Indian city/state outranks a college mentioned elsewhere in the bio.
+    if country == 'India' and any(re.search(r'\b'+re.escape(city)+r'\b', location, re.I)
+                                  for city in INDIA_CITIES if city != 'india'):
+        return 'india_other'
+    context = ' '.join((location, company, bio))
+    context_country, context_basis = geography(context)
+    if context_basis == 'multiple country locations':
+        return 'unknown'
+    if NCR.search(context):
+        return 'delhi_ncr' if context_country in ('India', 'Unknown') else 'unknown'
+    if context_country not in ('India', 'Unknown') and INDIAN_COLLEGE.search(context):
+        return 'unknown'
+    if country == 'India' or context_country == 'India' or INDIAN_COLLEGE.search(context):
+        return 'india_other'
+    if context_country != 'Unknown':
+        return 'international'
+    return 'unknown'
+
+
+def regional_priority(score, segment, prioritize_india=False):
+    bonus = ({'delhi_ncr': 10, 'india_other': 5}.get(segment, 0)
+             if prioritize_india else 0)
+    return min(100, score+bonus), bonus
 
 
 @lru_cache(maxsize=1)
@@ -40,6 +100,7 @@ def days_since(value, now):
         return None
 
 
+@lru_cache(maxsize=20000)
 def geography(location):
     text = (location or '').lower().strip()
     if not text or text in ('earth', 'remote', 'worldwide', 'online'):
@@ -71,7 +132,7 @@ def geography(location):
     return 'Unknown', 'unmapped location'
 
 
-def assess(profile, evidence, now=None, activity_days=180):
+def assess(profile, evidence, now=None, activity_days=180, prioritize_india=False):
     now = now or datetime.now(timezone.utc)
     parts = {'hackathon': 0, 'agents': 0, 'gtm': 0, 'activity': 0, 'technology': 0}
     reasons, categories, active, technologies = [], set(), [], set()
@@ -81,12 +142,7 @@ def assess(profile, evidence, now=None, activity_days=180):
         text = ' '.join(str(x or '') for x in (repo.get('name'), repo.get('description'),
                                                ' '.join(repo.get('topics', [])), readme[:20000])).lower()
         pushed_age = days_since(repo.get('pushed_at'), now)
-        name = str(repo.get('name') or '').lower()
-        owner = (repo.get('owner') or {}).get('login', '').lower()
-        description = str(repo.get('description') or '').lower()
-        reference_only = (name == owner or name.startswith('awesome')
-                          or bool(re.search(r'(?:curated|collaborative) (?:collection|list)|list of (?:my |github )?stars|list of resources|auto.generated.*stars|automatically collected.*(?:repos|tools|papers|resources)', description)))
-        direct = (not reference_only and e['relationship'] in ('owner', 'contributor') and not repo.get('fork')
+        direct = (not is_reference_repository(repo) and e['relationship'] in ('owner', 'contributor') and not repo.get('fork')
                   and not repo.get('archived') and not repo.get('private')
                   and pushed_age is not None and pushed_age <= activity_days)
         # Owner project push is repository activity, not attributable personal activity.
@@ -127,7 +183,11 @@ def assess(profile, evidence, now=None, activity_days=180):
     if student:
         categories.add('students')
     country, country_basis = geography(profile.get('location'))
+    segment = region_segment(profile)
+    priority_score, regional_bonus = regional_priority(score, segment, prioritize_india)
     return {'score': score, 'priority': 'P1' if score >= 75 else 'P2' if score >= 50 else 'P3' if score >= 25 else 'Unqualified',
+            'region_segment': segment, 'priority_score': priority_score,
+            'regional_priority_bonus': regional_bonus,
             'components': parts, 'version': VERSION, 'categories': sorted(categories),
             'technologies': sorted(technologies),
             'country': country, 'country_basis': country_basis, 'student_evidence': student,
@@ -148,9 +208,11 @@ def recompute_scores(store, run_id):
         if repo:
             evidence[row['github_id']].append({**row, 'repo': json.loads(repo['data']), 'readme': repo['readme']})
     updates = []
-    activity_days = json.loads(store.run(run_id)['config']).get('activity_days', 180)
+    config = json.loads(store.run(run_id)['config'])
+    activity_days = config.get('activity_days', 180)
     for row in store.rows("SELECT d.github_id,d.profile FROM developers d JOIN run_developers rd USING(github_id) WHERE rd.run_id=? AND rd.assessment!='{}'", (run_id,)):
-        assessment = assess(json.loads(row['profile']), evidence[row['github_id']], activity_days=activity_days)
+        assessment = assess(json.loads(row['profile']), evidence[row['github_id']], activity_days=activity_days,
+                            prioritize_india=config.get('prioritize_india', True))
         updates.append((assessment['score'], assessment['priority'], json.dumps(assessment), run_id, row['github_id']))
     with store.transaction() as db:
         db.executemany('UPDATE run_developers SET score=?,priority=?,assessment=? WHERE run_id=? AND github_id=?', updates)

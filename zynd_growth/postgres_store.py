@@ -6,12 +6,19 @@ always internal code; values are bound parameters, never SQL supplied by users.
 import json
 import re
 import sqlite3
+from collections import deque
 from contextlib import contextmanager, closing
 from pathlib import Path
-from .store import Store, SCHEMA
+import threading
+from .store import Store, SCHEMA, _sanitize_args
 
 SCHEMA_NAME = 'zynd_growth'
 WRITE_LOCK = 811270116
+INDEX_DDL = (
+    'CREATE INDEX IF NOT EXISTS run_developers_run_score ON zynd_growth.run_developers(run_id, score)',
+    'CREATE INDEX IF NOT EXISTS contacts_github_kind ON zynd_growth.contacts(github_id, kind)',
+    'CREATE INDEX IF NOT EXISTS evidence_github_run ON zynd_growth.evidence(github_id, run_id)',
+)
 
 
 class PersistenceError(RuntimeError):
@@ -89,8 +96,9 @@ class Cursor:
 
 
 class Connection:
-    def __init__(self, raw):
+    def __init__(self, raw, release=None):
         self.raw = raw
+        self._release = release
 
     def execute(self, sql, args=()):
         converted = translate(sql)
@@ -98,14 +106,18 @@ class Connection:
         returning = bool(match and TABLES.get(match.group(1), {}).get('identity') and 'RETURNING' not in converted.upper())
         if returning:
             converted += ' RETURNING id'
-        return Cursor(self.raw.execute(converted, args), returning=returning)
+        return Cursor(self.raw.execute(converted, _sanitize_args(args)), returning=returning)
 
     def executemany(self, sql, rows):
         with self.raw.cursor() as cursor:
-            cursor.executemany(translate(sql), rows)
+            cursor.executemany(translate(sql), [_sanitize_args(row) for row in rows])
 
     def close(self):
-        self.raw.close()
+        if self._release is not None:
+            release, self._release = self._release, None
+            release(self.raw)
+        else:
+            self.raw.close()
 
     def commit(self):
         self.raw.commit()
@@ -120,19 +132,22 @@ class Connection:
         try:
             self.raw.rollback() if kind else self.raw.commit()
         finally:
-            self.raw.close()
+            self.close()
 
 
 class PostgresStore(Store):
     backend = 'postgres'
     cache_responses = False  # Keep large disposable API bodies out of the hosted database.
+    _max_pool_size = 6
 
     def __init__(self, dsn, *, require_tls=True):
         self._dsn = dsn
         self.require_tls = require_tls
         self.worker_identity = None
         self.path = None
-        # No automatic DDL, public-schema writes or silent local fallback on startup.
+        self._pool = deque()
+        self._pool_lock = threading.Lock()
+        # No public-schema writes or silent local fallback on startup.
         try:
             with self.connect() as db:
                 version = db.execute('SELECT version FROM schema_version WHERE singleton=1').fetchone()
@@ -142,19 +157,95 @@ class PostgresStore(Store):
             raise
         except Exception:
             raise PersistenceError('Growth database unavailable or migration missing. Check its server-side configuration.') from None
+        self.ensure_indexes()
 
-    def connect(self):
+    def ensure_indexes(self):
+        """Best-effort index creation; safely skipped if runtime role lacks DDL privileges."""
+        try:
+            with self.connect() as db:
+                for ddl in INDEX_DDL:
+                    db.raw.execute(ddl)
+        except Exception:
+            pass
+
+    def _borrow_raw(self):
+        while True:
+            with self._pool_lock:
+                raw = self._pool.popleft() if self._pool else None
+            if raw is None:
+                break
+            if not getattr(raw, 'closed', False) and not getattr(raw, 'broken', False):
+                return raw
+            try:
+                raw.close()
+            except Exception:
+                pass
         import psycopg
         from psycopg.rows import dict_row
         options = dict(connect_timeout=10, prepare_threshold=None, row_factory=dict_row,
                        application_name='zynd-growth')
         if self.require_tls:
             options['sslmode'] = 'require'
+        return psycopg.connect(self._dsn, **options)
+
+    def _release_raw(self, raw):
+        if getattr(raw, 'closed', False) or getattr(raw, 'broken', False):
+            try:
+                raw.close()
+            except Exception:
+                pass
+            return
         try:
-            raw = psycopg.connect(self._dsn, **options)
-            raw.execute('SET LOCAL search_path TO zynd_growth, pg_catalog, extensions, public')
-            raw.execute("SET LOCAL statement_timeout TO '60s'")
-            return Connection(raw)
+            if getattr(getattr(raw, 'info', None), 'transaction_status', 0):
+                raw.rollback()
+        except Exception:
+            try:
+                raw.close()
+            except Exception:
+                pass
+            return
+        discard = False
+        with self._pool_lock:
+            if len(self._pool) < self._max_pool_size:
+                self._pool.append(raw)
+            else:
+                discard = True
+        if discard:
+            try:
+                raw.close()
+            except Exception:
+                pass
+
+    def close(self):
+        with self._pool_lock:
+            pooled = list(self._pool)
+            self._pool.clear()
+        for raw in pooled:
+            try:
+                raw.close()
+            except Exception:
+                pass
+
+    def connect(self):
+        session_init_sql = (
+            "SELECT set_config('search_path', 'zynd_growth, pg_catalog, extensions, public', true), "
+            "set_config('statement_timeout', '60s', true)"
+        )
+        try:
+            raw = self._borrow_raw()
+            try:
+                raw.execute(session_init_sql)
+            except Exception:
+                try:
+                    raw.close()
+                except Exception:
+                    pass
+                # Retry once on a fresh connection if a pooled socket went stale.
+                raw = self._borrow_raw()
+                raw.execute(session_init_sql)
+            return Connection(raw, release=self._release_raw)
+        except PersistenceError:
+            raise
         except Exception:
             raise PersistenceError('Growth database connection failed. Credentials and connection details are not displayed.') from None
 

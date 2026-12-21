@@ -4,7 +4,7 @@ import os
 import subprocess
 import sys
 import time
-from .config import ROOT, load_token, utcnow
+from .config import ROOT, load_tokens, utcnow
 from .settings import open_store
 
 _recent_launches = {}
@@ -20,13 +20,14 @@ def launch_worker(store, run_id, settings, automatic=False, popen=subprocess.Pop
     key = (store.backend, run_id)
     if _recent_launches.get(key, 0) > time.monotonic()-15:
         return False
-    token = load_token(settings)
+    tokens = load_tokens(settings)
     if not automatic:
         config['auto_resume_approved'] = True  # Only an explicit authenticated Start sets this.
         with store.transaction() as db:
             db.execute("UPDATE runs SET state='queued',config=?,updated_at=? WHERE id=?",
                        (json.dumps(config), utcnow(), run_id))
-    env = {**os.environ, 'GITHUB_TOKEN': token, 'ZYND_GROWTH_BACKEND': store.backend}
+    env = {**os.environ, 'GITHUB_TOKENS': ','.join(tokens),
+           'GITHUB_TOKEN': tokens[0], 'ZYND_GROWTH_BACKEND': store.backend}
     command = [sys.executable, '-B', '-m', 'zynd_growth.worker', '--run', str(run_id), '--backend', store.backend]
     if store.backend == 'postgres':
         env['ZYND_GROWTH_DATABASE_URL'] = store._dsn

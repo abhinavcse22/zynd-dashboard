@@ -12,6 +12,24 @@ def utcnow():
     return datetime.now(timezone.utc).isoformat()
 
 
+def normalize_tokens(tokens):
+    values = tokens.split(',') if isinstance(tokens, str) else (tokens or [])
+    return list(dict.fromkeys(value.strip() for value in values
+                              if isinstance(value, str) and value.strip()))
+
+
+def load_tokens(secrets=None):
+    """Resolve a deduplicated token pool in memory; never write credentials."""
+    tokens = normalize_tokens(os.environ.get('GITHUB_TOKENS'))
+    if tokens:
+        return tokens
+    from .settings import get_settings
+    tokens = normalize_tokens(get_settings(secrets).get('github', {}).get('tokens'))
+    if tokens:
+        return tokens
+    return normalize_tokens(load_token(secrets))
+
+
 def load_token(secrets=None):
     """Resolve existing credentials in memory. Never persist/log their values."""
     token = os.environ.get('GITHUB_TOKEN') or os.environ.get('GH_TOKEN')
