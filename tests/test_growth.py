@@ -21,7 +21,7 @@ from zynd_growth.queries import (
     split_window,
 )
 from zynd_growth.scoring import assess, geography
-from zynd_growth.exports import csv_bytes, excel_bytes, explorer_rows, export_rows, filter_rows, pilot_report
+from zynd_growth.exports import csv_bytes, excel_bytes, explorer_rows, export_rows, filter_rows, pilot_report, substack_csv_bytes
 from zynd_growth.tracking import import_tracking_rows, import_legacy_rows
 
 
@@ -66,6 +66,8 @@ class FakeGitHub:
         if path.endswith('/commits'):
             return [{'author': USER, 'sha': 'abc', 'html_url': REPO['html_url']+'/commit/abc',
                      'commit': {'author': {'date': RECENT, 'email': 'metadata-only@example.net'}}}]
+        if path.endswith('/contributors') or path.endswith('/forks'):
+            return []
         if path == '/users/builder':
             return USER
         if path.endswith('/repos'):
@@ -112,7 +114,7 @@ class GrowthTest(unittest.TestCase):
         worker.run()
         self.assertEqual(len(self.store.rows('SELECT * FROM developers')), 1)
         self.assertEqual(self.store.stats(other)['candidates'], 1)
-        self.assertEqual(self.store.stats(other)['duplicate_count'], 2+1)  # includes own-project evidence
+        self.assertEqual(self.store.stats(other)['duplicate_count'], 2)  # cross-run cache skips redundant own-project fetch
 
     def test_transaction_rollback_does_not_checkpoint(self):
         worker = Worker(self.store, self.run_id, FakeGitHub())
@@ -417,7 +419,7 @@ os._exit(19)
     def test_direct_layer1_layer3_layer4_extraction_skips_events(self):
         no_email_user = {
             **USER, 'email': '17+builder@users.noreply.github.com',
-            'bio': 'AI engineer | hello@BuilderBio.io | @builder_x | https://builder.dev',
+            'bio': 'AI engineer | alice@BuilderBio.io | @builder_x | https://builder.dev',
             'blog': '', 'twitter_username': None,
         }
         repo2 = {**REPO, 'id': 82, 'full_name': 'builder/other-agent', 'name': 'other-agent',
@@ -480,7 +482,7 @@ os._exit(19)
         contacts = self.store.rows('SELECT kind, value, source_url FROM contacts WHERE github_id=17')
         emails = {r['value']: r['source_url'] for r in contacts if r['kind'] == 'email'}
         self.assertEqual(emails['commit.user@domain.io'], 'github_repo_commits: https://github.com/builder/other-agent/commit/c2')
-        self.assertEqual(emails['hello@builderbio.io'], 'github_profile: https://github.com/builder')
+        self.assertEqual(emails['alice@builderbio.io'], 'github_profile: https://github.com/builder')
         self.assertEqual(emails['profile.readme@domain.io'], 'github_profile_readme: https://github.com/builder/builder/blob/HEAD/README.md')
         self.assertEqual(emails['project.readme@domain.io'], 'github_project_readme: https://github.com/builder/sales-agent/blob/HEAD/README.md')
         self.assertNotIn('bot@domain.io', emails)
@@ -847,20 +849,21 @@ os._exit(19)
 
         # 2. Recent hackathon queries use dynamic created:>=YYYY-MM-DD and are tagged category='hackathon'.
         recent_qs = recent_hackathon_repos(days=180)
-        self.assertEqual(len(recent_qs), 5)
+        self.assertEqual(len(recent_qs), 7)
         recent_in_build = [q for q in queries if 'created:>=' in q.get('query', '')]
-        self.assertEqual(len(recent_in_build), 5)
+        self.assertEqual(len(recent_in_build), 7)
         self.assertTrue(all(q['category'] == 'hackathon' for q in recent_in_build))
         self.assertTrue(all('pushed:>=' not in q['query'] for q in recent_in_build))
 
-        # 3. Expanded India / Delhi NCR user search queries include Bengaluru, Mumbai, IIT Delhi, etc.
+        # 3. Expanded India / Delhi NCR / Global user search queries.
         user_qs = [q['query'] for q in queries if q.get('kind') == 'user_search']
-        self.assertEqual(len(user_qs), 19)
+        self.assertEqual(len(user_qs), len(USER_SEARCH_QUERIES))
+        self.assertGreaterEqual(len(SEED_TARGET_REPOS), 70)
         for expected in [
-            'location:Bengaluru repos:>5 followers:>2',
-            'location:Mumbai repos:>5 followers:>2',
+            'location:Pune repos:>3',
             'location:Delhi "AI" OR "agent" OR "LLM"',
             '"IIT Delhi" OR "DTU" OR "NSUT" OR "IIIT Delhi" repos:>2',
+            'location:"San Francisco" "AI agent" OR "LLM" OR "GTM" repos:>5',
         ]:
             self.assertIn(expected, user_qs)
 
@@ -873,6 +876,13 @@ os._exit(19)
                     return {'total_count': 0, 'items': []}
                 if path == '/repos/punkpeye/awesome-mcp-servers':
                     return {**REPO, 'id': 777, 'full_name': 'punkpeye/awesome-mcp-servers', 'name': 'awesome-mcp-servers'}
+                if path == '/repos/missing/renamed-repo':
+                    raise APIError('GitHub request failed (404)')
+                if path.endswith('/contributors'):
+                    return [{'id': 888, 'login': 'contrib1', 'type': 'User', 'html_url': 'https://github.com/contrib1'}]
+                if path.endswith('/forks'):
+                    return [{'owner': {'id': 889, 'login': 'forker1', 'type': 'User', 'html_url': 'https://github.com/forker1'},
+                             'html_url': 'https://github.com/forker1/awesome-mcp-servers', 'created_at': RECENT}]
                 if path.endswith('/commits'):
                     return []
                 raise AssertionError(path)
@@ -887,13 +897,20 @@ os._exit(19)
         w.fetch_search({**recent_in_build[0], 'page': 1, 'root': 'rh0'})
         self.assertEqual(seen_search[0].count('created:'), 1)
 
-        # Seeded awesome-mcp-servers still enqueues contributors despite 'awesome' in name.
+        # Renamed/missing seeded repo skips gracefully.
+        missing = w.fetch_repository({'repo_full_name': 'missing/renamed-repo', 'category': 'agents', 'query': 'seed:missing/renamed-repo'})
+        self.assertIsNone(missing['repo'])
+
+        # Seeded awesome-mcp-servers admits contributors & forkers and enqueues contributors despite 'awesome' in name.
         seeded_payload = {'repo_full_name': 'punkpeye/awesome-mcp-servers', 'category': 'agents',
                           'root': 'seed:punkpeye/awesome-mcp-servers', 'query': 'seed:punkpeye/awesome-mcp-servers'}
         fetched = w.fetch_repository(seeded_payload)
+        self.assertEqual(len(fetched['contributors']), 1)
+        self.assertEqual(len(fetched['forks']), 1)
         with self.store.transaction() as db:
             w.save_repository(db, seeded_payload, fetched)
         self.assertTrue(self.store.rows("SELECT 1 FROM tasks WHERE run_id=? AND kind='contributors'", (run_id,)))
+        self.assertTrue(self.store.rows("SELECT 1 FROM evidence WHERE run_id=? AND relationship='forker'", (run_id,)))
 
         # 5. Migration utility dry-run reads all 6 core tables cleanly.
         from zynd_growth.migrate_to_postgres import migrate_sqlite_to_postgres
@@ -1008,6 +1025,110 @@ os._exit(19)
             single_stats = self.store.stats(self.run_id)
             self.assertEqual((counts['connects'], counts['queries']), (1, 3))
             self.assertEqual(single_stats['qualified'], 20)
+
+    def test_role_email_blocking_and_substack_export(self):
+        import csv
+        for role in ['info@acme.io', 'support@acme.io', 'admin@acme.io', 'hello@acme.io',
+                     'sales@acme.io', 'no-reply@acme.io', 'donotreply@acme.io', 'founders@acme.io']:
+            with self.subTest(role=role):
+                self.assertIsNone(normalize_public_email(role))
+        self.assertEqual(normalize_public_email('  Priya.Sharma@Acme.IO '), 'priya.sharma@acme.io')
+
+        rows = [
+            {'public_contact_email': 'priya.sharma@acme.io; info@acme.io', 'full_name': 'Priya',
+             'github_username': 'priya', 'region_segment': 'delhi_ncr', 'relevance_score': 80,
+             'technologies_used': 'langgraph; n8n', 'outreach_eligibility': 'review_required'},
+            {'public_contact_email': 'PRIYA.SHARMA@acme.io', 'full_name': 'Priya Dup',
+             'github_username': 'priya2', 'region_segment': 'india_other', 'relevance_score': 40,
+             'technologies_used': 'rag', 'outreach_eligibility': 'review_required'},
+            {'public_contact_email': 'support@acme.io', 'full_name': 'Support',
+             'github_username': 'supp', 'region_segment': 'international', 'relevance_score': 90,
+             'technologies_used': 'mcp', 'outreach_eligibility': 'review_required'},
+            {'public_contact_email': 'blocked@acme.io', 'full_name': 'OptOut',
+             'github_username': 'optout', 'region_segment': 'delhi_ncr', 'relevance_score': 95,
+             'technologies_used': 'voice', 'outreach_eligibility': 'suppressed'},
+        ]
+        exported = list(csv.DictReader(io.StringIO(substack_csv_bytes(rows).decode('utf-8-sig'))))
+        self.assertEqual(list(exported[0].keys()), ['Email', 'Name', 'GitHub', 'Region', 'Score', 'Top Stack'])
+        self.assertEqual(len(exported), 1)
+        self.assertEqual(exported[0]['Email'], 'priya.sharma@acme.io')
+        self.assertEqual(exported[0]['Score'], '80')
+        self.assertEqual(exported[0]['GitHub'], 'priya')
+
+    def test_cross_run_cache_reuse_prefilter_and_profile_slimming(self):
+        from zynd_growth.scoring import assess
+
+        # 1. Enrich builder in Run 1 with extra non-essential GitHub API fields.
+        bloated_user = {**USER, 'avatar_url': 'https://avatars/17', 'events_url': 'https://api/events',
+                        'gists_url': 'https://api/gists', 'gravatar_id': 'xyz', 'node_id': 'U_17'}
+        class BloatedGitHub(FakeGitHub):
+            def get(self, path, params=None, **kwargs):
+                if path == '/users/builder':
+                    return bloated_user
+                return super().get(path, params=params, **kwargs)
+
+        Worker(self.store, self.run_id, BloatedGitHub()).run()
+        saved_profile = json.loads(self.store.rows('SELECT profile FROM developers WHERE github_id=17')[0]['profile'])
+        self.assertNotIn('avatar_url', saved_profile)
+        self.assertNotIn('events_url', saved_profile)
+        self.assertEqual(saved_profile['login'], 'builder')
+        self.assertEqual(saved_profile['location'], 'Delhi, India')
+
+        # 2. Run 2 reuses cached developer profile with 0 GitHub API calls.
+        class ZeroCallGitHub:
+            tokens = ['t1', 't2', 't3']
+            def get(self, path, params=None, **kwargs):
+                raise AssertionError(f'Cross-run cache should avoid calling {path}')
+            def readme(self, repo):
+                raise AssertionError(f'Cross-run cache should avoid readme {repo}')
+
+        run2 = self.store.create_run(default_config(target_profiles=10, stargazer_repositories=0), [])
+        with self.store.transaction() as db:
+            self.store.add_candidate(db, run2, USER, REPO, 'owner', 'agents', REPO['html_url'])
+        w2 = Worker(self.store, run2, ZeroCallGitHub())
+        self.assertEqual(w2._profile_concurrency(), 12)  # min(12, max(4, 3 * 4))
+        w2.run()
+        self.assertEqual(self.store.stats(run2)['enriched'], 1)
+
+        # 3. Smart pre-filter skips deep commit/README calls for low-score non-hub candidate.
+        calls = []
+        low_user = {
+            'id': 444, 'login': 'plaindev', 'type': 'User', 'name': 'Plain Dev',
+            'location': 'London, UK', 'bio': 'Hobbyist', 'email': None, 'blog': '',
+            'html_url': 'https://github.com/plaindev',
+        }
+        plain_repo = {
+            'id': 445, 'full_name': 'plaindev/notes', 'name': 'notes',
+            'description': 'Personal markdown notes', 'topics': [],
+            'html_url': 'https://github.com/plaindev/notes', 'owner': low_user,
+            'created_at': RECENT, 'pushed_at': RECENT, 'language': 'Markdown',
+            'fork': False, 'archived': False, 'private': False,
+        }
+        class TrackingGitHub:
+            def get(self, path, params=None, **kwargs):
+                calls.append(path)
+                if path == '/users/plaindev':
+                    return low_user
+                if path == '/users/plaindev/repos':
+                    return [plain_repo]
+                raise AssertionError(f'Smart pre-filter should skip deep call: {path}')
+            def readme(self, repo):
+                raise AssertionError(f'Smart pre-filter should skip readme: {repo}')
+
+        w3 = Worker(self.store, run2, TrackingGitHub())
+        with self.store.transaction() as db:
+            self.store.add_candidate(db, run2, low_user, plain_repo, 'owner', 'agents', plain_repo['html_url'])
+        res = w3.fetch_profile({'id': 444, 'login': 'plaindev'})
+        self.assertEqual(calls, ['/users/plaindev', '/users/plaindev/repos'])
+        self.assertEqual(res[1], [])
+        self.assertEqual(res[2], '')
+        self.assertEqual(res[3], [])
+
+        # 4. Pune treated as high-priority India hub (+10 bonus when prioritize_india=True).
+        pune_score = assess({**low_user, 'location': 'Pune, India'},
+                            [{'repo': REPO, 'readme': README, 'relationship': 'owner', 'source_url': REPO['html_url']}],
+                            prioritize_india=True)
+        self.assertEqual(pune_score['regional_priority_bonus'], 10)
 
 
 if __name__ == '__main__':

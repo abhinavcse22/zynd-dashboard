@@ -22,7 +22,7 @@ def contact_channel(contacts):
 
 def segment_fields(profile, score, prioritize_india):
     segment = region_segment(profile)
-    priority_score, bonus = regional_priority(score, segment, prioritize_india)
+    priority_score, bonus = regional_priority(score, segment, prioritize_india, profile.get('location') or '')
     return {'region_segment': segment, 'priority_score': priority_score,
             'regional_priority_bonus': bonus}
 
@@ -234,6 +234,37 @@ def csv_bytes(rows, include_contacts=False):
         writer = csv.DictWriter(out, fieldnames=list(rows[0]))
         writer.writeheader()
         writer.writerows({k: safe_cell(v) for k, v in row.items()} for row in rows)
+    return out.getvalue().encode('utf-8-sig')
+
+
+def substack_csv_bytes(rows):
+    """Export deduplicated, Substack-safe personal emails for the filtered cohort."""
+    from .worker import normalize_public_email
+    best_by_email = {}
+    for row in rows:
+        if row.get('outreach_eligibility') == 'suppressed':
+            continue
+        score = int(row.get('relevance_score') or 0)
+        for raw in str(row.get('public_contact_email') or '').split(';'):
+            email = normalize_public_email(raw)
+            if not email:
+                continue
+            existing = best_by_email.get(email)
+            if existing is None or score > existing[0]:
+                best_by_email[email] = (score, {
+                    'Email': email,
+                    'Name': row.get('full_name') or '',
+                    'GitHub': row.get('github_username') or '',
+                    'Region': row.get('region_segment') or '',
+                    'Score': score,
+                    'Top Stack': row.get('technologies_used') or '',
+                })
+    out = io.StringIO()
+    fieldnames = ['Email', 'Name', 'GitHub', 'Region', 'Score', 'Top Stack']
+    writer = csv.DictWriter(out, fieldnames=fieldnames)
+    writer.writeheader()
+    ordered = [item for _, item in sorted(best_by_email.values(), key=lambda pair: (-pair[0], pair[1]['Email']))]
+    writer.writerows({k: safe_cell(v) for k, v in item.items()} for item in ordered)
     return out.getvalue().encode('utf-8-sig')
 
 

@@ -5,12 +5,12 @@ from functools import lru_cache
 from pathlib import Path
 from datetime import datetime, timezone
 
-VERSION = '1.2'
-FRAMEWORKS = r'langgraph|langchain|crewai|autogen|google[- ]adk|semantic[- ]kernel|pydantic[- ]ai|llama[- ]?index|agno|dify|flowise|langflow'
-AGENTS = r'\b(ai[- ]agents?|'+FRAMEWORKS+r'|multi[- ]agent|autonomous[- ]agent|openai[- /_]agents|agentic|model context protocol|mcp[- ]server|voice[- ]agents?)\b'
-GTM = r'\b(sales|marketing|lead generation|crm|customer acquisition|market research|social media|content generation|growth|business intelligence|sales intelligence|business process automation|workflow automation)\b'
-TECH = r'\b('+FRAMEWORKS+r'|n8n|elevenlabs|openai|claude|gemini|replit|vercel(?: ai(?: sdk)?)?|hugging[- ]?face|groq|rag|voice[- ](?:ai|agents?)|playwright|mcp|livekit|fastapi|streamlit|supabase|ollama|vector[- ](?:db|database)|sales intelligence)\b'
-HACK = r'\b(hackathon|devpost|devfolio|mlh|unstop)\b'
+VERSION = '1.3'
+FRAMEWORKS = r'langgraph|langchain|crewai|autogen|google[- ]adk|semantic[- ]kernel|pydantic[- ]ai|llama[- ]?index|agno|dify|flowise|langflow|smolagents|mastra|letta|metagpt|graphiti'
+AGENTS = r'\b(ai[- ]agents?|'+FRAMEWORKS+r'|multi[- ]agent|autonomous[- ]agent|openai[- /_]agents|agentic|model context protocol|mcp[- ]server|a2a|voice[- ]agents?)\b'
+GTM = r'\b(sales|marketing|lead generation|lead enrichment|sdr|revops|outbound|cold email|crm|customer acquisition|market research|social media|content generation|growth hacking|growth|business intelligence|sales intelligence|business process automation|workflow automation)\b'
+TECH = r'\b('+FRAMEWORKS+r'|n8n|elevenlabs|sarvam|bolna|ai4bharat|pipecat|a2a|openai|claude|gemini|replit|vercel(?: ai(?: sdk)?)?|hugging[- ]?face|groq|rag|voice[- ](?:ai|agents?)|playwright|mcp|livekit|fastapi|streamlit|supabase|ollama|vector[- ](?:db|database)|sales intelligence)\b'
+HACK = r'\b(hackathon|devpost|devfolio|mlh|unstop|dorahacks|lablab\.ai|ethglobal|hackmit|treehacks)\b'
 INDIA_CITIES = ('india', 'delhi', 'noida', 'gurugram', 'gurgaon', 'bengaluru', 'bangalore',
                 'mumbai', 'pune', 'hyderabad', 'chennai', 'kolkata', 'jaipur', 'ahmedabad',
                 'lucknow', 'indore', 'bhopal', 'kochi', 'kerala', 'uttar pradesh', 'tamil nadu',
@@ -23,6 +23,7 @@ INDIA_CITIES = ('india', 'delhi', 'noida', 'gurugram', 'gurgaon', 'bengaluru', '
                 'tripura', 'uttarakhand', 'west bengal', 'jammu', 'kashmir', 'ladakh',
                 'puducherry', 'andaman', 'nicobar', 'lakshadweep')
 NCR = re.compile(r'\b(?:new delhi|delhi|ncr|greater noida|noida|gurgaon|gurugram|faridabad|ghaziabad|iit[- ]delhi|iiit[- ]delhi|dtu|nsut|amity[- ]noida|ashoka university)\b', re.I)
+PUNE_HUB = re.compile(r'\b(?:pune|pcmc|pimpri|hinjewadi)\b', re.I)
 INDIAN_COLLEGE = re.compile(r'\b(?:iit|iiit|nit|iisc|iiser|iim|bits pilani|vit vellore|srm university|jadavpur university|anna university)\b', re.I)
 
 
@@ -69,9 +70,15 @@ def _region_segment(location, company, bio):
     return 'unknown'
 
 
-def regional_priority(score, segment, prioritize_india=False):
-    bonus = ({'delhi_ncr': 10, 'india_other': 5}.get(segment, 0)
-             if prioritize_india else 0)
+def regional_priority(score, segment, prioritize_india=False, location=''):
+    if not prioritize_india:
+        return min(100, score), 0
+    if segment == 'delhi_ncr' or (segment == 'india_other' and location and PUNE_HUB.search(str(location))):
+        bonus = 10
+    elif segment == 'india_other':
+        bonus = 5
+    else:
+        bonus = 0
     return min(100, score+bonus), bonus
 
 
@@ -184,7 +191,7 @@ def assess(profile, evidence, now=None, activity_days=180, prioritize_india=Fals
         categories.add('students')
     country, country_basis = geography(profile.get('location'))
     segment = region_segment(profile)
-    priority_score, regional_bonus = regional_priority(score, segment, prioritize_india)
+    priority_score, regional_bonus = regional_priority(score, segment, prioritize_india, profile.get('location') or '')
     return {'score': score, 'priority': 'P1' if score >= 75 else 'P2' if score >= 50 else 'P3' if score >= 25 else 'Unqualified',
             'region_segment': segment, 'priority_score': priority_score,
             'regional_priority_bonus': regional_bonus,

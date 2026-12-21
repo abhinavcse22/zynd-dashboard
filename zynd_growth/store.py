@@ -173,9 +173,9 @@ class Store:
     def update_run_limits(self, run_id, *, target_profiles, max_candidates, max_requests):
         """Raise bounds without starting/requeueing a run or changing its records."""
         import time
-        limits = {'target_profiles': (target_profiles, 10000),
-                  'max_candidates': (max_candidates, 15000),
-                  'max_requests': (max_requests, 60000)}
+        limits = {'target_profiles': (target_profiles, 150000),
+                  'max_candidates': (max_candidates, 250000),
+                  'max_requests': (max_requests, 600000)}
         with self.transaction() as db:
             run = db.execute('SELECT * FROM runs WHERE id=?', (run_id,)).fetchone()
             if not run or run['state'] not in ('paused', 'pilot_complete', 'completed', 'completed_with_errors'):

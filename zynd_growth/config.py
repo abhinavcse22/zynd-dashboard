@@ -24,7 +24,11 @@ def load_tokens(secrets=None):
     if tokens:
         return tokens
     from .settings import get_settings
-    tokens = normalize_tokens(get_settings(secrets).get('github', {}).get('tokens'))
+    settings = get_settings(secrets)
+    tokens = normalize_tokens(settings.get('github', {}).get('tokens'))
+    if tokens:
+        return tokens
+    tokens = normalize_tokens(settings.get('growth', {}).get('github_tokens'))
     if tokens:
         return tokens
     return normalize_tokens(load_token(secrets))

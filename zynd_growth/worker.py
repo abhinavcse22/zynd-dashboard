@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from .config import DEFAULT_DB, load_tokens, utcnow
 from .github_client import GitHubClient, Deferred, BudgetReached, APIError
 from .queries import build_queries, split_window
-from .scoring import assess, AGENTS, GTM, TECH, is_reference_repository
+from .scoring import assess, AGENTS, GTM, TECH, days_since, is_reference_repository
 from .store import Store
 from .postgres_store import LeaseLost
 
@@ -47,10 +47,30 @@ BLOCKED_EMAIL_DOMAINS = (
     'test.com',
     'iam.gserviceaccount.com',
 )
+BLOCKED_EMAIL_LOCAL_PARTS = frozenset({
+    'info', 'admin', 'administrator', 'support', 'help', 'hello', 'hi', 'hey',
+    'contact', 'team', 'sales', 'marketing', 'hr', 'jobs', 'careers',
+    'security', 'privacy', 'legal', 'billing', 'office', 'webmaster',
+    'postmaster', 'hostmaster', 'abuse', 'press', 'media', 'founders',
+    'root', 'dev', 'ops', 'eng', 'tech', 'mail', 'newsletter', 'bot',
+    'noreply', 'no-reply', 'donotreply',
+})
+ESSENTIAL_PROFILE_FIELDS = (
+    'id', 'login', 'name', 'bio', 'company', 'location', 'blog', 'email',
+    'twitter_username', 'followers', 'following', 'public_repos', 'html_url',
+    'type', 'created_at', 'updated_at',
+)
+
+
+def slim_profile(profile):
+    """Retain only essential developer profile fields for compact Postgres storage."""
+    if not isinstance(profile, dict):
+        return {}
+    return {key: profile[key] for key in ESSENTIAL_PROFILE_FIELDS if key in profile}
 
 
 def normalize_public_email(value):
-    """Shared validator for all public email enrichment layers."""
+    """Shared validator for all public email enrichment layers (Substack-safe)."""
     if not isinstance(value, str):
         return None
     email = value.strip().lower()
@@ -63,7 +83,9 @@ def normalize_public_email(value):
         return None
     if not EMAIL_FULL_RE.fullmatch(email):
         return None
-    _, _, domain = email.partition('@')
+    local, _, domain = email.partition('@')
+    if local in BLOCKED_EMAIL_LOCAL_PARTS:
+        return None
     if any(domain == blocked or domain.endswith('.'+blocked) for blocked in BLOCKED_EMAIL_DOMAINS) or 'localhost' in domain:
         return None
     return email
@@ -218,7 +240,7 @@ class Worker:
         if configured:
             return max(1, int(configured))
         token_count = len(getattr(self.client, 'tokens', []) or [])
-        return min(6, max(2, token_count * 2))
+        return min(12, max(4, token_count * 4))
 
     def _run_profile_batch(self, batch):
         started = time.monotonic()
@@ -432,27 +454,79 @@ class Worker:
 
     def fetch_repository(self, p):
         if 'repo' in p:
-            return {'repo': p['repo'], 'readme': self.client.readme(p['repo']['full_name'])}
-        full_name = p['repo_full_name']
-        repo = self.client.get(f'/repos/{full_name}')
+            repo = p['repo']
+        else:
+            full_name = p['repo_full_name']
+            try:
+                repo = self.client.get(f'/repos/{full_name}')
+            except APIError:
+                return {'repo': None, 'readme': '', 'contributors': [], 'forks': []}
         if not repo:
-            return {'repo': None, 'readme': ''}
-        return {'repo': repo, 'readme': self.client.readme(repo['full_name'])}
+            return {'repo': None, 'readme': '', 'contributors': [], 'forks': []}
+        try:
+            readme = self.client.readme(repo['full_name'])
+        except APIError:
+            readme = ''
+        limit = max(1, int(self.config.get('max_candidates_per_repo', 40)))
+        max_pages = min(10, (limit + 99) // 100)
+        contributors, forks = [], []
+        if not repo.get('fork') and not repo.get('archived') and not repo.get('private'):
+            for page in range(1, max_pages + 1):
+                try:
+                    batch = self.client.get(f"/repos/{repo['full_name']}/contributors",
+                                            {'per_page': 100, 'page': page}) or []
+                except APIError:
+                    break
+                if not batch:
+                    break
+                contributors.extend(batch)
+                if len(contributors) >= limit or len(batch) < 100:
+                    break
+            for page in range(1, max_pages + 1):
+                try:
+                    batch = self.client.get(f"/repos/{repo['full_name']}/forks",
+                                            {'sort': 'newest', 'per_page': 100, 'page': page}) or []
+                except APIError:
+                    break
+                if not batch:
+                    break
+                forks.extend(batch)
+                if len(forks) >= limit or len(batch) < 100:
+                    break
+        return {'repo': repo, 'readme': readme, 'contributors': contributors, 'forks': forks}
 
     def save_repository(self, db, p, result):
         if isinstance(result, dict):
             repo = result.get('repo') or p.get('repo')
             readme = result.get('readme') or ''
+            contributors = result.get('contributors') or []
+            forks = result.get('forks') or []
         else:
             repo = p.get('repo')
             readme = result or ''
+            contributors, forks = [], []
         if not repo:
             return
         self._repo(db, repo, readme)
+        query_label = str(p.get('query', ''))
+        seeded = query_label.startswith('seed:')
         self.store.add_candidate(db, self.run_id, repo['owner'], repo, 'owner', p['category'],
-                                 repo['html_url'], details={'query': p['query']})
-        seeded = str(p.get('query', '')).startswith('seed:')
-        if (not seeded and is_reference_repository(repo)) or self._repo_full(db, repo['id']):
+                                 repo['html_url'], details={'query': query_label})
+        if not seeded and is_reference_repository(repo):
+            return
+        for user in contributors:
+            if user and not self._repo_full(db, repo['id']):
+                self.store.add_candidate(db, self.run_id, user, repo, 'contributor', p['category'],
+                                         user.get('html_url') or repo['html_url'],
+                                         details={'query': query_label, 'source': 'contributors'})
+        for fork in forks:
+            owner = (fork or {}).get('owner')
+            if owner and not self._repo_full(db, repo['id']):
+                self.store.add_candidate(db, self.run_id, owner, repo, 'forker', p['category'],
+                                         fork.get('html_url') or repo['html_url'],
+                                         fork.get('created_at'),
+                                         details={'query': query_label, 'source': 'forks'})
+        if self._repo_full(db, repo['id']):
             return
         payload = {'repo': repo, 'category': p['category'], 'page': 1}
         self.store.enqueue(db, self.run_id, 'contributors', f"{repo['id']}:{p['category']}:1", payload)
@@ -536,6 +610,18 @@ class Worker:
             self.store.enqueue(db, self.run_id, 'user_search', f"{p['root']}:{nxt['page']}", nxt)
 
     def fetch_profile(self, p):
+        # Cross-run cache reuse: skip GitHub API completely if enriched within the last 30 days.
+        if not p.get('reenrich'):
+            cached_dev = self.store.rows(
+                'SELECT profile, enriched_at FROM developers WHERE github_id=? AND enriched_at IS NOT NULL AND profile IS NOT NULL',
+                (p['id'],),
+            )
+            if cached_dev:
+                age = days_since(cached_dev[0]['enriched_at'], datetime.now(timezone.utc))
+                if age is not None and age <= 30:
+                    cached_profile = json.loads(cached_dev[0]['profile'] or '{}')
+                    if cached_profile.get('id') == p['id']:
+                        return {'cached': True, 'profile': cached_profile}
         profile = self.client.get(f"/users/{p['login']}")
         if not profile:
             raise APIError('Public GitHub profile no longer available')
@@ -547,15 +633,36 @@ class Worker:
         repos = []
         if self.config['enrich_own_repositories'] or not has_profile_email:
             repos = self.client.get(f"/users/{login}/repos", {'sort': 'pushed', 'type': 'owner', 'per_page': 10}) or []
-            if self.config['enrich_own_repositories']:
-                for repo in repos:
-                    text = ' '.join(str(x or '') for x in (repo.get('name'), repo.get('description'), ' '.join(repo.get('topics', []))))
-                    if not repo.get('fork') and not repo.get('archived') and not repo.get('private') and re.search(AGENTS+'|'+GTM+'|'+TECH, text, re.I):
-                        own.append((repo, self.client.readme(repo['full_name'])))
-                        break  # Bounded own-project verification, explicitly a sample.
+        # Smart pre-filter: only run deep commit/README mining for high-intent or hub candidates.
+        prelim_evidence = [
+            {'repo': r, 'readme': '', 'relationship': 'owner', 'source_url': r.get('html_url') or ''}
+            for r in repos
+        ]
+        prelim = assess(profile, prelim_evidence, activity_days=self.config['activity_days'],
+                        prioritize_india=self.config.get('prioritize_india', True))
+        from_seed = bool(p.get('from_seed'))
+        if not from_seed:
+            seed_row = self.store.rows(
+                "SELECT 1 FROM evidence WHERE run_id=? AND github_id=? AND details LIKE '%seed:%' LIMIT 1",
+                (self.run_id, p['id']),
+            )
+            from_seed = bool(seed_row)
+        location_l = str(profile.get('location') or '').lower()
+        deep_enrich = (
+            prelim['score'] >= 15
+            or prelim['region_segment'] == 'delhi_ncr'
+            or 'pune' in location_l
+            or from_seed
+        )
+        if deep_enrich and self.config['enrich_own_repositories']:
+            for repo in repos:
+                text = ' '.join(str(x or '') for x in (repo.get('name'), repo.get('description'), ' '.join(repo.get('topics', []))))
+                if not repo.get('fork') and not repo.get('archived') and not repo.get('private') and re.search(AGENTS+'|'+GTM+'|'+TECH, text, re.I):
+                    own.append((repo, self.client.readme(repo['full_name'])))
+                    break  # Bounded own-project verification, explicitly a sample.
         own_commits = []
         public_readme = ''
-        if not has_profile_email:
+        if deep_enrich and not has_profile_email:
             # Layer 3: Up to top 2 recently pushed non-fork owned repos' commits (Layer 2 public events removed)
             non_fork = [r for r in repos if not r.get('fork') and not r.get('archived') and not r.get('private')][:2]
             for repo in non_fork:
@@ -569,6 +676,20 @@ class Worker:
         return profile, own, public_readme, own_commits
 
     def save_profile(self, db, p, result):
+        if isinstance(result, dict) and result.get('cached'):
+            profile = result['profile']
+            if profile.get('type') != 'User':
+                raise APIError('Account is not an individual developer')
+            db.execute('INSERT OR REPLACE INTO aliases VALUES(?,?)', (profile['login'], profile['id']))
+            evidence = []
+            for row in db.execute('SELECT e.*,r.data,r.readme FROM evidence e JOIN repositories r ON e.repo_id=r.github_id WHERE e.run_id=? AND e.github_id=?',
+                                  (self.run_id, profile['id'])):
+                evidence.append({**dict(row), 'repo': json.loads(row['data'])})
+            assessment = assess(profile, evidence, activity_days=self.config['activity_days'],
+                                prioritize_india=self.config.get('prioritize_india', True))
+            db.execute('UPDATE run_developers SET score=?,priority=?,assessment=? WHERE run_id=? AND github_id=?',
+                       (assessment['score'], assessment['priority'], json.dumps(assessment), self.run_id, profile['id']))
+            return
         if len(result) == 3:
             profile, own, public_readme = result
             own_commits = []
@@ -582,7 +703,7 @@ class Worker:
             self._repo(db, repo, readme)
             self.store.add_candidate(db, self.run_id, profile, repo, 'owner', 'own_project', repo['html_url'])
         db.execute('UPDATE developers SET username=?,profile=?,enriched_at=? WHERE github_id=?',
-                   (profile['login'], json.dumps(profile), utcnow(), profile['id']))
+                   (profile['login'], json.dumps(slim_profile(profile)), utcnow(), profile['id']))
         db.execute('INSERT OR REPLACE INTO aliases VALUES(?,?)', (profile['login'], profile['id']))
         evidence = []
         for row in db.execute('SELECT e.*,r.data,r.readme FROM evidence e JOIN repositories r ON e.repo_id=r.github_id WHERE e.run_id=? AND e.github_id=?',

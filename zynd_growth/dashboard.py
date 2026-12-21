@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 import streamlit as st
 from .config import DEFAULT_DB, ROOT, event_config, load_token
-from .exports import csv_bytes, excel_bytes, export_rows, explorer_rows, filter_rows, pilot_report
+from .exports import csv_bytes, excel_bytes, export_rows, explorer_rows, filter_rows, pilot_report, substack_csv_bytes
 from .privacy import research_rows
 from .queries import FAMILIES, build_queries
 from .store import Store
@@ -87,13 +87,13 @@ def render_growth_engine():
             categories = st.multiselect('Audience categories', list(FAMILIES), default=list(FAMILIES))
             technologies = st.text_input('Additional technologies (comma separated)', '')
             cols = st.columns(4)
-            target = cols[0].number_input('Unique profile target', 10, 10000, profile_default, step=50, key='growth_target_'+preset)
+            target = cols[0].number_input('Unique profile target', 10, 150000, profile_default, step=50, key='growth_target_'+preset)
             days = cols[1].selectbox('Activity window (days)', [30, 90, 180], index=2)
-            budget = cols[2].number_input('Maximum API requests', 100, 60000, request_default, step=100, key='growth_requests_'+preset)
-            candidates = cols[3].number_input('Maximum candidates', 10, 15000, candidate_default, step=50, key='growth_candidates_'+preset)
+            budget = cols[2].number_input('Maximum API requests', 100, 600000, request_default, step=100, key='growth_requests_'+preset)
+            candidates = cols[3].number_input('Maximum candidates', 10, 250000, candidate_default, step=50, key='growth_candidates_'+preset)
             cols_cfg = st.columns(3)
-            repos = cols_cfg[0].number_input('Repositories per query family', 1, 50, 15)
-            per_repo = cols_cfg[1].number_input('Maximum candidates per repository', 1, 100, 40)
+            repos = cols_cfg[0].number_input('Repositories per query family', 1, 100, 15)
+            per_repo = cols_cfg[1].number_input('Maximum candidates per repository', 1, 500, 40)
             user_pages = cols_cfg[2].number_input('User search pages per query', 1, 10, 6)
             include_seed_repos = st.checkbox('Include flagship AI Agent & GTM target repos', value=True)
             prioritize_india = st.checkbox('Prioritize India in research ranking', value=True)
@@ -143,11 +143,11 @@ def render_growth_engine():
                 with st.form(f'growth_limits_{run_id}'):
                     cols = st.columns(3)
                     raised_target = cols[0].number_input('New profile target', config['target_profiles'],
-                        max(10000, config['target_profiles']), config['target_profiles'])
+                        max(150000, config['target_profiles']), config['target_profiles'])
                     raised_candidates = cols[1].number_input('New candidate limit', config['max_candidates'],
-                        max(15000, config['max_candidates']), config['max_candidates'])
+                        max(250000, config['max_candidates']), config['max_candidates'])
                     raised_requests = cols[2].number_input('New API request limit', config['max_requests'],
-                        max(60000, config['max_requests']), config['max_requests'])
+                        max(600000, config['max_requests']), config['max_requests'])
                     save_limits = st.form_submit_button('Save raised limits')
                 st.caption('Limits only increase. Saved pending work is preserved; Start / Resume remains a separate action. Existing query plans and repository caps are unchanged.')
                 if save_limits:
@@ -223,7 +223,8 @@ def render_growth_engine():
             export_mode, run_config_key,
             csv_bytes(filtered, include_contacts=include_contacts),
             excel_bytes(filtered, include_contacts=include_contacts),
-            pilot_report(store, run_id))
+            pilot_report(store, run_id),
+            substack_csv_bytes(filtered) if include_contacts else b'')
     if include_contacts:
         st.caption('Full Outreach Export includes published contact emails, sources, LinkedIn URLs, and websites with formula-injection escaping active. Suppressed rows remain flagged in outreach_eligibility; newsletter enrollment still requires verified opt-in.')
     else:
@@ -233,6 +234,9 @@ def render_growth_engine():
         prefix = 'zynd-outreach' if include_contacts else 'zynd-growth'
         st.download_button('Download CSV', prepared[9], f'{prefix}-{run_id}.csv', 'text/csv')
         st.download_button('Download Excel', prepared[10], f'{prefix}-{run_id}.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+        if include_contacts and len(prepared) > 12:
+            st.download_button('Download Substack-Ready CSV (Clean Personal Emails)', prepared[12],
+                               f'zynd-substack-{run_id}.csv', 'text/csv')
         st.json(prepared[11])
     with st.expander('Read-only legacy dataset import / local registration tracking'):
         st.caption('Import existing CSV exports to identify overlap. Registration and consent imports change only this local discovery database.')
