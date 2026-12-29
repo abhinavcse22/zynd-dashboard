@@ -52,7 +52,7 @@ def live_stats(db_path, run_id, backend='sqlite'):
     cols = st.columns(4)
     for col, label, value in zip(cols, ['Unique candidates', 'Profiles enriched', 'Qualified (25+)', 'API requests'],
                                  [stats['candidates'], stats['enriched'], stats['qualified'], stats['request_count']]):
-        col.metric(label, value)
+        col.metric(label, f'{value:,}' if isinstance(value, int) else value)
     target = json.loads(stats['config'])['target_profiles']
     st.progress(min(1., stats['enriched']/target), text=f"{stats['state']} · target {target:,} profiles")
     st.caption(f"Tasks: {stats['tasks']} · duplicate appearances: {stats['duplicate_count']} · heartbeat: {stats['heartbeat'] or 'not started'}")
@@ -63,10 +63,10 @@ def live_stats(db_path, run_id, backend='sqlite'):
 def render_growth_engine():
     st.header('Hackathon Growth Engine')
     event = event_config()
-    st.write(f"{event['dates']} · {event['format']} · {event['prize_pool']} · Free registration")
+    st.caption(f"{event['dates']} · {event['format']} · {event['prize_pool']} · Free registration")
     st.link_button('Hackathon registration', event['registration'])
     settings = with_deployment_context(get_settings(st.secrets), st.context.url)
-    with st.expander('Configuration readiness (no secret values)'):
+    with st.expander('Connection checks'):
         st.json(secret_inventory(settings))
     try:
         store = open_store(settings, local_path=DEFAULT_DB)
@@ -77,7 +77,7 @@ def render_growth_engine():
     st.caption('Storage: '+('persistent Supabase/Postgres' if store.backend == 'postgres' else 'local SQLite')+'. No messages or production Sheets/CRM writes are sent by discovery.')
     db_cache_key = str(store.path) if store.path else getattr(store, '_dsn', 'postgres')
     runs = _cached_runs(store.backend, db_cache_key, store)
-    with st.expander('Create a bounded discovery run', expanded=not bool(runs)):
+    with st.expander('New discovery run', expanded=not bool(runs)):
         presets = {'Pilot (750 profiles)': (750, 1050, 6000),
                    'Growth (2,000 profiles)': (2000, 3000, 15000),
                    'Scale (10,000 profiles)': (10000, 15000, 60000)}
@@ -131,8 +131,12 @@ def render_growth_engine():
         cols = st.columns(4)
         for col, label, value in zip(cols, ['Unique candidates', 'Profiles enriched', 'Qualified (25+)', 'Profiles with email'],
                                      [mstats['candidates'], mstats['enriched'], mstats['qualified'], mstats['email_profiles']]):
-            col.metric(label, value)
-        st.caption(f"Master deduplicated across {mstats['total_runs']} run(s) · qualified with email: {mstats['qualified_with_email']} · total API requests: {mstats['request_count']} · states: {mstats['run_states']}")
+            col.metric(label, f'{value:,}' if isinstance(value, int) else value)
+        states = " · ".join(f"{count} {str(state).replace('_', ' ')}"
+                            for state, count in mstats['run_states'].items())
+        st.caption(f"Across {mstats['total_runs']} runs · {mstats['qualified_with_email']:,} qualified with email · {mstats['request_count']:,} API requests")
+        if states:
+            st.caption(states)
         run_config_key = 'all'
     else:
         run = store.run(run_id)
@@ -206,7 +210,15 @@ def render_growth_engine():
                        'priority', 'priority_score', 'region_segment', 'contact_channel',
                        'country', 'audience_category', 'last_active_date')
     st.dataframe(research_rows([{key: row[key] for key in display_columns} for row in rows[:200]]),
-                 hide_index=True, width='stretch')
+                 hide_index=True, width='stretch',
+                 column_config={
+                     'github_username': 'Username', 'full_name': 'Name',
+                     'github_profile_url': st.column_config.LinkColumn('GitHub', display_text='Profile ↗'),
+                     'relevance_score': 'Relevance', 'priority': 'Priority',
+                     'priority_score': 'Priority score', 'region_segment': 'Region',
+                     'contact_channel': 'Channel', 'country': 'Country',
+                     'audience_category': 'Audience', 'last_active_date': 'Last active',
+                 })
     st.caption('Region is inferred from published profile context. Regional ranking adds Delhi NCR +10 / other India +5 when enabled, capped at 100; technical qualification is unchanged. Social Only includes public websites. Has Email describes research metadata, not verification or consent.')
     st.caption(f'Matching developers: {len(rows):,} (showing up to 200). Exports include the selected filters across the full selection.')
     export_modes = ['Sanitized Research Export']
