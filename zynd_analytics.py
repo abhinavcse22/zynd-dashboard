@@ -13,10 +13,10 @@ def load_crm_data():
     return pd.DataFrame(sheet.get_all_records())
 
 def render_pipeline_overview():
-    st.markdown("## 📊 Global Pipeline Overview")
-    st.write("Real-time telemetry of your acquisition and outreach engines.")
+    st.markdown("### GitHub stargazers")
+    st.caption("GitHub stargazer worksheet · Contact and reply counts are based on recorded statuses.")
 
-    with st.spinner("Pulling live telemetry from Data Lake..."):
+    with st.spinner("Loading pipeline…"):
         try:
             df = load_crm_data()
         except Exception as e:
@@ -42,15 +42,15 @@ def render_pipeline_overview():
 
     # --- 1. TOP LEVEL HUD ---
     col1, col2, col3, col4 = st.columns(4)
-    col1.metric("Total Extracted", f"{total_leads:,}")
-    col2.metric("Total Contacted", f"{contacted:,}", f"{(contacted/contactable)*100:.1f}% of target" if contactable else "0%")
-    col3.metric("Total Replies", f"{replied:,}", f"{(replied/max(contacted, 1))*100:.1f}% response rate")
-    col4.metric("🔥 Interested", f"{interested:,}")
+    col1.metric("Profiles", f"{total_leads:,}")
+    col2.metric("Contacted", f"{contacted:,}", f"{(contacted/contactable)*100:.1f}% of target" if contactable else "0%")
+    col3.metric("Replies", f"{replied:,}", f"{(replied/max(contacted, 1))*100:.1f}% response rate")
+    col4.metric("Interested", f"{interested:,}")
 
     st.divider()
 
     # --- 2. PRIORITY TARGETS TABLE ---
-    st.markdown("### 🎯 Priority Targets (Hot Leads)")
+    st.markdown("### Interested replies")
     st.write("These developers replied positively. **Manual follow-up required.**")
     
     interested_df = df[df[status_col].astype(str) == "Replied - Interested"]
@@ -58,17 +58,17 @@ def render_pipeline_overview():
     if not interested_df.empty:
         # Clean up the table to only show what you need to close the deal
         display_cols = [c for c in ["github_username", "public_email", "source_repo", status_col] if c in interested_df.columns]
-        st.dataframe(interested_df[display_cols], width=None, hide_index=True)
+        st.dataframe(interested_df[display_cols], width="stretch", hide_index=True, column_config={c: c.replace("_", " ").capitalize() for c in display_cols})
     else:
-        st.info("📭 No interested replies yet. Keep firing the outbound engines!")
+        st.info("No interested replies recorded yet.")
 
     st.divider()
 
     # --- 3. CAMPAIGN HEALTH CHART ---
-    st.markdown("### 📈 Pipeline Distribution")
+    st.markdown("### Profiles by status")
     
     # Group the statuses and plot them
     status_counts = df[status_col].replace("", "Pending").value_counts().reset_index()
     status_counts.columns = ['Status', 'Lead Count']
     
-    st.bar_chart(data=status_counts, x='Status', y='Lead Count', color="#4A90E2")
+    st.bar_chart(data=status_counts, x='Status', y='Lead Count', color="#6049bd", horizontal=True, height=285)
